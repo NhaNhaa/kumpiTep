@@ -101,4 +101,5 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 - **Left-click only** — right-clicking does nothing on the circle, icons, or snip screen (do a quick tiny left-click without dragging to cancel a snip).
 - **Outside clicks close the box automatically** — turn on **Star** (`∞`) to keep the same answer saved every time you close and reopen it.
 - **No copying or selecting inside the answer box** — clicks pass straight through to the app behind it (just hover and scroll to read long answers, or use the **Copy / Type** icon below the dot to type the `Answer:` text into any field).
+- **Hide & bring back the dot** — click the faint **H** below the circle to hide everything, and tap **Z** three times quickly to bring it back.
 - **Visible in screenshots & video calls by default** — set `HIDE_FROM_CAPTURE = True` in `src/config.py` if you want the dot, icons, and answer box hidden from screenshots and screen sharing.
