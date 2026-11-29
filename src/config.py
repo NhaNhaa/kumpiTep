@@ -26,8 +26,9 @@ DEFAULT_IMAGE_PROMPT = (
     "First write 'Explanation:' with brief bullets or complete indented code. "
     "Last write 'Answer:' with ONLY the exact text to fill in (no intro, outro, labels, extra sentences, or follow-up offers): "
     "just the choice letter, exact fill text for each [n] blank (omit outside @ or **), "
-    "or for code/written Q&A only one fenced code block with the straight ready-to-type answer (Markdown/$math$ if needed) and nothing outside it. "
-    "End immediately after the answer."
+    "or for code/written Q&A only one fenced code block with the straight ready-to-type answer "
+    "(for written answers: short, complete, meaningful, and in a natural human tone; use Markdown/$math$ only if needed) "
+    "and nothing outside it. End immediately after the answer."
 )
 DEFAULT_CARD_W = 340
 DEFAULT_CARD_H = 260
