@@ -31,7 +31,8 @@ from src.capture import capture_active_monitor, get_cursor_phys_pos, hide_and_gr
 from src.ai_backend import create_backend, AIBackend, extract_answer_only
 from src.floating_ui import (
     FloatingBubble, PopupPanel, StarToggleButton,
-    CopyPasteButton, DoneSnipButton, ScopedOutsideClickHook, ScopedEscapeHook,
+    CopyPasteButton, DoneSnipButton, HideDotButton,
+    ScopedOutsideClickHook, ScopedEscapeHook, ScopedTripleZHook,
     normalize_text_for_typing, send_char,
 )
 from src.snip_overlay import SnipOverlay
@@ -65,12 +66,15 @@ class QuickReadApp:
         self.star_btn = StarToggleButton()
         self.copy_btn = CopyPasteButton()
         self.done_btn = DoneSnipButton()
+        self.hide_btn = HideDotButton()
         self.card.set_anchor_bubble(self.bubble)
         self.card.set_star_button(self.star_btn)
         self.card.set_copy_button(self.copy_btn)
+        self.card.set_hide_button(self.hide_btn)
         self.star_btn.toggled.connect(self._on_star_toggled)
         self.copy_btn.clicked.connect(self._on_copy_clicked)
         self.done_btn.clicked.connect(self.on_done_clicked)
+        self.hide_btn.clicked.connect(self.hide_dot)
         self.bubble.moved.connect(lambda _x, _y: self._reposition_bubble_accessories())
         self.bubble.position_changed.connect(self._on_bubble_moved)
 
@@ -79,6 +83,7 @@ class QuickReadApp:
         self._has_captured_once: bool = False
         self._reopen_lives: int = 0
         self._keep_answer_forever: bool = False
+        self._dot_hidden: bool = False
         self._paste_armed: bool = False
         self._pending_type_text: str = ""
         self._typing_text: str = ""
@@ -131,6 +136,9 @@ class QuickReadApp:
         self.star_btn.reposition_near_bubble(self.bubble)
         self.copy_btn.reposition_near_bubble(self.bubble)
         self.done_btn.reposition_near_bubble(self.bubble)
+        self.hide_btn.reposition_near_bubble(
+            self.bubble, copy_btn=self.copy_btn, done_btn=self.done_btn, star_btn=self.star_btn
+        )
 
     def _current_answer_text(self) -> str:
         raw = (self.card.last_answer_text or "").strip()
@@ -177,7 +185,7 @@ class QuickReadApp:
         if self.bubble.isVisible() and self.bubble.frameGeometry().contains(pt):
             self._cancel_armed_paste()
             return
-        for ctrl in (self.copy_btn, self.star_btn, self.done_btn):
+        for ctrl in (self.copy_btn, self.star_btn, self.done_btn, self.hide_btn):
             if ctrl.isVisible() and ctrl.frameGeometry().contains(pt):
                 return
         self._paste_armed = False
@@ -251,6 +259,8 @@ class QuickReadApp:
             self.tray.show()
 
     def _locate_dot(self):
+        if self._dot_hidden:
+            return
         screen = QApplication.primaryScreen()
         if screen:
             geo = screen.availableGeometry()
@@ -258,6 +268,39 @@ class QuickReadApp:
         self.bubble.show()
         self.bubble.raise_()
         self._reposition_bubble_accessories()
+        self.hide_btn.show()
+
+    def hide_dot(self):
+        if self._dot_hidden:
+            return
+        self._cancel_armed_paste()
+        if self._active_snip is not None:
+            self._active_snip.hide()
+            self._active_snip.deleteLater()
+            self._active_snip = None
+        self._dot_hidden = True
+        self.card.hide()
+        self.star_btn.hide()
+        self.copy_btn.hide()
+        self.done_btn.hide()
+        self.hide_btn.hide()
+        self.bubble.hide()
+        ScopedTripleZHook.register_callback(self.show_dot)
+
+    def show_dot(self):
+        if not self._dot_hidden:
+            return
+        ScopedTripleZHook.unregister_callback(self.show_dot)
+        self._dot_hidden = False
+        self.bubble.show()
+        self.bubble.raise_()
+        if self._pending_snips:
+            self.done_btn.set_count(len(self._pending_snips), MAX_SNIP_IMAGES)
+            self.done_btn.reposition_near_bubble(self.bubble)
+            self.done_btn.show()
+        self._reposition_bubble_accessories()
+        self.hide_btn.show()
+        self.hide_btn.raise_()
 
     def _position_card_near_bubble(self):
         screen = self.bubble.screen() or QApplication.primaryScreen()
@@ -332,6 +375,9 @@ class QuickReadApp:
         if self.done_btn.isVisible():
             self.done_btn.hide()
 
+        if self.hide_btn.isVisible():
+            self.hide_btn.hide()
+
         cursor_qpos = QCursor.pos()
         screen = QApplication.screenAt(cursor_qpos) or self.bubble.screen() or QApplication.primaryScreen()
         if not screen:
@@ -343,7 +389,7 @@ class QuickReadApp:
             return capture_active_monitor(cursor_phys=cursor_phys)
 
         full_img, mon_bounds = hide_and_grab(
-            [self.bubble, self.star_btn, self.copy_btn, self.done_btn],
+            [self.bubble, self.star_btn, self.copy_btn, self.done_btn, self.hide_btn],
             grab_active,
         )
         origin_phys = (mon_bounds[0], mon_bounds[1])
@@ -364,6 +410,9 @@ class QuickReadApp:
         else:
             self.done_btn.hide()
             self.card.set_status("Snip cancelled")
+        if not self._dot_hidden and self.bubble.isVisible():
+            self._reposition_bubble_accessories()
+            self.hide_btn.show()
 
     def _on_snip_completed(self, cropped_img: Image.Image):
         self._active_snip = None
@@ -375,6 +424,9 @@ class QuickReadApp:
         self.done_btn.set_count(count, MAX_SNIP_IMAGES)
         self.done_btn.reposition_near_bubble(self.bubble)
         self.done_btn.show()
+        if not self._dot_hidden and self.bubble.isVisible():
+            self._reposition_bubble_accessories()
+            self.hide_btn.show()
 
     def on_done_clicked(self):
         if not self._pending_snips:
@@ -398,6 +450,9 @@ class QuickReadApp:
         self.card.set_status(status)
         self.backend.submit_images(images, DEFAULT_IMAGE_PROMPT)
         self.show_card()
+        if not self._dot_hidden and self.bubble.isVisible():
+            self._reposition_bubble_accessories()
+            self.hide_btn.show()
 
     def _on_answer_ready(self, answer_text: str):
         if answer_text.strip():
@@ -405,13 +460,18 @@ class QuickReadApp:
             self.card.last_answer_text = answer_text
 
     def show(self):
+        if self._dot_hidden:
+            return
         self.bubble.show()
+        self._reposition_bubble_accessories()
+        self.hide_btn.show()
 
     def cleanup(self):
         if self._cleaned_up:
             return
         self._cleaned_up = True
         self._cancel_armed_paste()
+        ScopedTripleZHook.unregister_callback(self.show_dot)
         if self._active_snip is not None:
             self._active_snip.hide()
             self._active_snip.deleteLater()
@@ -425,6 +485,8 @@ class QuickReadApp:
         self.copy_btn.deleteLater()
         self.done_btn.hide()
         self.done_btn.deleteLater()
+        self.hide_btn.hide()
+        self.hide_btn.deleteLater()
         self.bubble.hide()
         self.bubble.deleteLater()
         self.tray.hide()

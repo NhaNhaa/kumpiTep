@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import math
+import time
 import ctypes
 from ctypes import wintypes
 from typing import Optional, Callable, Dict, Any, Tuple
@@ -9,12 +10,13 @@ from typing import Optional, Callable, Dict, Any, Tuple
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QAbstractScrollArea
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QPointF, QTimer
-from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QCursor, QPolygonF, QFont
+from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QPointF, QRectF, QTimer
+from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QCursor, QPolygonF, QFont, QRadialGradient
 
 from .config import (
     DRAG_THRESHOLD_PX, STATE_FILE,
     DEFAULT_CARD_W, DEFAULT_CARD_H, HIDE_FROM_CAPTURE,
+    REVEAL_TAP_COUNT, REVEAL_TAP_WINDOW_MS,
 )
 from .capture import is_wda_supported, WDA_EXCLUDEFROMCAPTURE
 
@@ -25,7 +27,9 @@ dwmapi = ctypes.windll.dwmapi
 WH_KEYBOARD_LL = 13
 WH_MOUSE_LL = 14
 WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
 WM_SYSKEYDOWN = 0x0104
+WM_SYSKEYUP = 0x0105
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
@@ -33,6 +37,7 @@ WM_MBUTTONDOWN = 0x0207
 WM_MOUSEWHEEL = 0x020A
 VK_RETURN = 0x0D
 VK_ESCAPE = 0x1B
+VK_Z = 0x5A
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
@@ -294,6 +299,133 @@ class ScopedEscapeHook:
             cls._hook = None
             cls._proc = None
         cls._callbacks.clear()
+
+
+class ScopedTripleZHook:
+    """
+    Installs WH_KEYBOARD_LL ONLY while the floating dot is hidden.
+    Fires callbacks on REVEAL_TAP_COUNT (3) clean standalone 'Z' taps within REVEAL_TAP_WINDOW_MS.
+    Modifier combos (Ctrl+Z, Shift+Z, Alt+Z), held Z repeats, and any intervening keys reset the sequence.
+    """
+    _hook = None
+    _callbacks = []
+    _proc = None
+    _atexit_bound = False
+    _z_down: bool = False
+    _z_dirty: bool = False
+    _held_other_vks: set[int] = set()
+    _tap_count: int = 0
+    _last_tap_ts: float = 0.0
+
+    @classmethod
+    def _reset_state(cls):
+        cls._z_down = False
+        cls._z_dirty = False
+        cls._held_other_vks.clear()
+        cls._tap_count = 0
+        cls._last_tap_ts = 0.0
+
+    @classmethod
+    def register_callback(cls, cb: Callable[[], None]):
+        if cb not in cls._callbacks:
+            cls._callbacks.append(cb)
+        cls._ensure_hook()
+
+    @classmethod
+    def unregister_callback(cls, cb: Callable[[], None]):
+        if cb in cls._callbacks:
+            cls._callbacks.remove(cb)
+        if not cls._callbacks:
+            cls._remove_hook()
+
+    @classmethod
+    def handle_key_event(cls, msg: int, vk: int, now: Optional[float] = None) -> bool:
+        """Process one low-level key event. Returns True when 3 clean standalone 'Z' taps complete."""
+        if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
+            if vk == VK_Z:
+                if not cls._z_down:
+                    cls._z_down = True
+                    cls._z_dirty = bool(cls._held_other_vks)
+                return False
+            cls._held_other_vks.add(vk)
+            cls._z_dirty = True
+            cls._tap_count = 0
+            cls._last_tap_ts = 0.0
+            return False
+
+        if msg in (WM_KEYUP, WM_SYSKEYUP):
+            if vk != VK_Z:
+                cls._held_other_vks.discard(vk)
+                return False
+            if not cls._z_down:
+                return False
+            cls._z_down = False
+            was_clean = (not cls._z_dirty) and (not cls._held_other_vks)
+            cls._z_dirty = False
+            if not was_clean:
+                cls._tap_count = 0
+                cls._last_tap_ts = 0.0
+                return False
+            ts = time.monotonic() if now is None else now
+            window_s = REVEAL_TAP_WINDOW_MS / 1000.0
+            if cls._tap_count > 0 and 0.0 <= (ts - cls._last_tap_ts) <= window_s:
+                cls._tap_count += 1
+            else:
+                cls._tap_count = 1
+            cls._last_tap_ts = ts
+            if cls._tap_count >= REVEAL_TAP_COUNT:
+                cls._tap_count = 0
+                cls._last_tap_ts = 0.0
+                return True
+            return False
+
+        return False
+
+    @classmethod
+    def dispatch_key_event(cls, msg: int, vk: int, now: Optional[float] = None) -> bool:
+        """Process a key event and immediately invoke registered callbacks if triple-Z matched."""
+        if cls.handle_key_event(msg, vk, now=now):
+            for cb in list(cls._callbacks):
+                cb()
+            return True
+        return False
+
+    @classmethod
+    def _ensure_hook(cls):
+        if not cls._atexit_bound:
+            from PyQt6.QtWidgets import QApplication
+            app = QApplication.instance()
+            if app is not None:
+                app.aboutToQuit.connect(cls._remove_hook)
+                cls._atexit_bound = True
+
+        if cls._hook is None:
+            cls._reset_state()
+
+            def hook_callback(nCode, wParam, lParam):
+                if nCode == 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP):
+                    kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if cls.handle_key_event(int(wParam), int(kb.vkCode)):
+                        for cb in list(cls._callbacks):
+                            QTimer.singleShot(0, cb)
+                return user32.CallNextHookEx(cls._hook, nCode, wParam, lParam)
+
+            cls._proc = HOOKPROC(hook_callback)
+            cls._hook = user32.SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                cls._proc,
+                kernel32.GetModuleHandleW(None),
+                0,
+            )
+
+    @classmethod
+    def _remove_hook(cls):
+        if cls._hook:
+            user32.UnhookWindowsHookEx(cls._hook)
+            cls._hook = None
+            cls._proc = None
+        cls._callbacks.clear()
+        cls._reset_state()
 
 
 class ScopedOutsideClickHook:
@@ -844,6 +976,110 @@ class DoneSnipButton(QWidget):
         painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._label)
 
 
+class HideDotButton(QWidget):
+    """
+    Tiny 18x18 low-visibility blurred "H" button anchored at the bottom of the dot stack.
+    Always shown below the dot (or below Done / Copy) while the dot is visible.
+    Left-click hides the dot and all overlays; pressing 'Z' 3 times restores.
+    Left-click only.
+    """
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resize(18, 18)
+        self._is_hovered = False
+
+    def reposition_near_bubble(
+        self,
+        bubble: QWidget,
+        copy_btn: Optional[QWidget] = None,
+        done_btn: Optional[QWidget] = None,
+        star_btn: Optional[QWidget] = None,
+    ) -> None:
+        anchors = [bubble]
+        for w in (copy_btn, done_btn, star_btn):
+            if w is not None and w.isVisible():
+                anchors.append(w)
+
+        lowest_bottom = max(w.y() + w.height() for w in anchors)
+        highest_top = min(w.y() for w in anchors)
+
+        bx = bubble.x() + (bubble.width() - self.width()) // 2
+        by = lowest_bottom + 4
+        screen = bubble.screen()
+        if not screen:
+            from PyQt6.QtWidgets import QApplication
+            screen = QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            if by + self.height() > avail.bottom():
+                by = highest_top - self.height() - 4
+            bx = max(avail.left(), min(bx, avail.right() - self.width()))
+            by = max(avail.top(), min(by, avail.bottom() - self.height()))
+        self.move(bx, by)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if HIDE_FROM_CAPTURE and is_wda_supported():
+            hwnd = int(self.winId())
+            user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
+
+    def enterEvent(self, event):
+        self._is_hovered = True
+        self.update()
+
+    def leaveEvent(self, event):
+        self._is_hovered = False
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+        grad = QRadialGradient(QPointF(9.0, 9.0), 8.5)
+        if self._is_hovered:
+            grad.setColorAt(0.0, QColor(225, 228, 234, 110))
+            grad.setColorAt(0.65, QColor(225, 228, 234, 65))
+            grad.setColorAt(1.0, QColor(225, 228, 234, 0))
+        else:
+            grad.setColorAt(0.0, QColor(210, 214, 220, 42))
+            grad.setColorAt(0.65, QColor(210, 214, 220, 22))
+            grad.setColorAt(1.0, QColor(210, 214, 220, 0))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(QRectF(0.5, 0.5, 17.0, 17.0))
+
+        font = QFont("Segoe UI")
+        font.setPixelSize(9)
+        painter.setFont(font)
+
+        halo_alpha = 30 if self._is_hovered else 14
+        painter.setPen(QColor(115, 120, 128, halo_alpha))
+        base_rect = QRectF(0.0, 0.0, 18.0, 18.0)
+        for dx, dy in ((-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.7)):
+            painter.drawText(base_rect.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, "H")
+
+        text_alpha = 140 if self._is_hovered else 58
+        painter.setPen(QColor(115, 120, 128, text_alpha))
+        painter.drawText(base_rect, Qt.AlignmentFlag.AlignCenter, "H")
+
+
 class PopupPanel(QWidget):
     """
     Low-profile click-through see-through light-white answer card (~340x260 px default).
@@ -867,6 +1103,7 @@ class PopupPanel(QWidget):
         self._anchor_bubble: Optional[QWidget] = anchor_bubble
         self._star_button: Optional[StarToggleButton] = None
         self._copy_button: Optional[CopyPasteButton] = None
+        self._hide_button: Optional[HideDotButton] = None
         self._wheel_remainder: float = 0.0
         self.last_answer_text: str = ""
 
@@ -921,6 +1158,9 @@ class PopupPanel(QWidget):
     def set_copy_button(self, copy_button: Optional[CopyPasteButton]):
         self._copy_button = copy_button
 
+    def set_hide_button(self, hide_button: Optional[HideDotButton]):
+        self._hide_button = hide_button
+
     def set_lives(self, remaining: int, total: int, keep_forever: bool = False):
         if keep_forever:
             self.lives_label.setText("∞")
@@ -963,6 +1203,12 @@ class PopupPanel(QWidget):
             self._copy_button is not None
             and self._copy_button.isVisible()
             and self._copy_button.frameGeometry().contains(pt)
+        ):
+            return
+        if (
+            self._hide_button is not None
+            and self._hide_button.isVisible()
+            and self._hide_button.frameGeometry().contains(pt)
         ):
             return
         self.hide()
@@ -1050,6 +1296,10 @@ class PopupPanel(QWidget):
             if self._anchor_bubble is not None:
                 self._copy_button.reposition_near_bubble(self._anchor_bubble)
             self._copy_button.show()
+        if self._hide_button is not None and self._anchor_bubble is not None and self._hide_button.isVisible():
+            self._hide_button.reposition_near_bubble(
+                self._anchor_bubble, copy_btn=self._copy_button, star_btn=self._star_button
+            )
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -1060,6 +1310,10 @@ class PopupPanel(QWidget):
             self._star_button.hide()
         if self._copy_button is not None:
             self._copy_button.hide()
+        if self._hide_button is not None and self._anchor_bubble is not None and self._hide_button.isVisible():
+            self._hide_button.reposition_near_bubble(
+                self._anchor_bubble, copy_btn=self._copy_button, star_btn=self._star_button
+            )
 
     def _load_state(self) -> Dict[str, Any]:
         if STATE_FILE.exists():

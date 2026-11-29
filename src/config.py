@@ -47,4 +47,6 @@ PASTE_ARM_TIMEOUT_MS = 15000 # auto-disarm left-click paste mode if unused
 PASTE_DELAY_MS = 60          # wait after left-click release before typing first character
 TYPE_CHAR_INTERVAL_MS = 20   # delay between typed characters (~50 chars/sec)
 HIDE_FROM_CAPTURE = False    # hide overlay windows from screenshots & video calls (WDA_EXCLUDEFROMCAPTURE)
+REVEAL_TAP_COUNT = 3         # clean standalone 'z' taps required to restore a hidden dot
+REVEAL_TAP_WINDOW_MS = 500   # max gap between consecutive 'z' taps
 

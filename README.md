@@ -37,6 +37,7 @@ python main.py
 | **Lives (`2/2`)** *(top-left)*         | Outside left-click hides the box for free. Clicking the dot toggles the same answer up to 2 times (`2/2 → 1/2 → 0/2`); the next dot click clears it and starts a new snip.                                                     |
 | **Star (`☆` / `★`)** *(above dot)* | Shown while the answer box is open. Turn ON (`★`, shows `∞`) to keep the same answer across unlimited close/re-open cycles without spending lives.                                                                           |
 | **Copy / Type (`⧉`)** *(below dot)*   | Shown while the answer box is open. Left-click to arm the `Answer:` text (without touching your clipboard), then left-click any input box to type it out letter by letter (`Esc` or clicking the icon/dot cancels mid-typing). |
+| **`H` (Hide)** *(bottom of stack)*        | Faint `H` shown below the dot (moves below `Done` / Copy). Left-click to hide the dot and all overlays completely. Press **`Z` 3 times** quickly (standalone `z` only — `Ctrl+Z`, `Shift+Z`, and held repeats are ignored) to bring the dot back at its last spot. |
 | **System Tray Icon**                       | Right-click the tray icon to **Show / Locate Dot**, re-open **Google Login / Verify...**, or **Quit** cleanly.                                                                                                   |
 
 ## Optional: Gemini API Mode
