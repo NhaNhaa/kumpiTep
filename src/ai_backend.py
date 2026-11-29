@@ -356,6 +356,45 @@ HARD_CUTOFF_SUBSTRINGS = (
     "here are top web results for exploring this topic",
 )
 
+# Regex cutoffs for topic-inserted follow-up offers Google AI Mode appends at the end
+HARD_CUTOFF_PATTERNS = (
+    re.compile(
+        r"(?:^|\n)\s*if\s+you\s+(?:"
+        r"have\s+(?:any|more|other|further|another)\b[^\n]{0,60}\b(?:questions?|problems?|exercises?|examples?|tasks?|practice|queries|doubts?)\b|"
+        r"(?:need|want)\s+(?:more\s+|any\s+|further\s+)?(?:help|practice|examples?)\b|"
+        r"want\s+(?:me\s+to\s+|to\s+(?:practice|try|explore|review|see|solve|work\s+(?:on|through))\b[^\n]{0,60}\b(?:more|another|similar|practice|step|question|problem|conversion))"
+        r")",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:^|\n)\s*(?:"
+        r"feel\s+free\s+to\s+(?:ask|share|send|drop|upload|paste)\b|"
+        r"do\s+you\s+(?:have\s+(?:any|more|other)\b[^\n]{0,50}\b(?:questions?|problems?|exercises?)\b|want\s+(?:me\s+to\s+|to\s+(?:practice|try)\b))|"
+        r"need\s+help\s+with\s+(?:another|more|any)\b|"
+        r"just\s+let\s+me\s+know\b|"
+        r"hope\s+this\s+helps[!.]?\s*$"
+        r")",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _strip_hard_cutoffs(text: str) -> str:
+    """Cut off Google modals, disclaimers, and trailing conversational follow-up offers."""
+    lower_full = text.lower()
+    earliest_cut = None
+    for marker in HARD_CUTOFF_SUBSTRINGS:
+        pos = lower_full.find(marker)
+        if pos != -1 and (earliest_cut is None or pos < earliest_cut):
+            earliest_cut = pos
+    for pat in HARD_CUTOFF_PATTERNS:
+        m = pat.search(text)
+        if m is not None and (earliest_cut is None or m.start() < earliest_cut):
+            earliest_cut = m.start()
+    if earliest_cut is not None:
+        return text[:earliest_cut].strip()
+    return text
+
 
 def pil_to_png_bytes_and_b64(image: Image.Image) -> tuple[bytes, str]:
     """
@@ -630,15 +669,8 @@ def clean_extracted_ai_text(
     # Remove screen-reader arrow descriptions like "←left arrow"
     text = re.sub(r"←\s*left arrow\u2060?", "←", text)
 
-    # Cut off inline modal/clipboard/disclaimer tails even if glued onto the end of a sentence
-    lower_full = text.lower()
-    earliest_cut = None
-    for marker in HARD_CUTOFF_SUBSTRINGS:
-        pos = lower_full.find(marker)
-        if pos != -1 and (earliest_cut is None or pos < earliest_cut):
-            earliest_cut = pos
-    if earliest_cut is not None:
-        text = text[:earliest_cut].strip()
+    # Cut off inline modal/clipboard/disclaimer tails and follow-up offers
+    text = _strip_hard_cutoffs(text)
 
     # Remove echoed full_query or cleaned_input if Google echoed the user prompt turn at the top
     for candidate in (full_query.strip(), cleaned_input.strip(), DEFAULT_IMAGE_PROMPT):
@@ -727,7 +759,10 @@ def extract_answer_only(text: str) -> str:
     """Return only the body of the top-level Answer section (no 'Answer:' label or 'Explanation:')."""
     if not text or not text.strip():
         return ""
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+    cleaned = _strip_hard_cutoffs(text.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    if not cleaned:
+        return ""
+    lines = cleaned.split("\n")
 
     ans_idx = None
     exp_idx = None

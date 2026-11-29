@@ -24,8 +24,10 @@ GOOGLE_AI_MODE_HOME = "https://www.google.com/search?udm=50&hl=en"
 DEFAULT_IMAGE_PROMPT = (
     "No bold or # headings outside fenced code blocks. "
     "First write 'Explanation:' with brief bullets or complete indented code. "
-    "Last write 'Answer:' with only the choice letter, exact fill text for each [n] blank (omit outside @ or **), "
-    "or for written Q&A put the full ready-to-type Markdown and $math$ answer inside one fenced code block."
+    "Last write 'Answer:' with ONLY the exact text to fill in (no intro, outro, labels, extra sentences, or follow-up offers): "
+    "just the choice letter, exact fill text for each [n] blank (omit outside @ or **), "
+    "or for code/written Q&A only one fenced code block with the straight ready-to-type answer (Markdown/$math$ if needed) and nothing outside it. "
+    "End immediately after the answer."
 )
 DEFAULT_CARD_W = 340
 DEFAULT_CARD_H = 260
