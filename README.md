@@ -78,9 +78,9 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 
 ### Step 5
 
-![Answer displayed in the box](images/05.png)
+![Answer displayed with Copy / Type armed](images/05.png)
 
-**Explanation:** Your answer appears inside the box (hover and scroll if it is long), and clicking outside hides it automatically.
+**Explanation:** Your answer appears inside the box (hover and scroll if it is long), and clicking the Copy / Type icon below the circle turns it solid black so your next left-click in any input box types the `Answer:` text out letter by letter (press `Esc` or click the icon again to cancel).
 
 ### Step 6
 
