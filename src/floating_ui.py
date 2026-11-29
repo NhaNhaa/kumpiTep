@@ -531,109 +531,6 @@ CARD_BG_COLOR = QColor(255, 255, 255, 135)
 CARD_BORDER_COLOR = QColor(215, 222, 232, 135)
 
 
-class PinToggleButton(QWidget):
-    """
-    Tiny 18x18 non-activating pin toggle anchored below FloatingBubble.
-    Visible only while PopupPanel is open.
-    Outlined pin = OFF (outside click hides box); filled pin = ON (box stays locked).
-    Left-click only.
-    """
-    toggled = pyqtSignal(bool)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.resize(18, 18)
-
-        self._pinned = False
-        self._is_hovered = False
-
-    def is_pinned(self) -> bool:
-        return self._pinned
-
-    def set_pinned(self, pinned: bool, emit_signal: bool = True) -> None:
-        pinned = bool(pinned)
-        if self._pinned != pinned:
-            self._pinned = pinned
-            self.update()
-            if emit_signal:
-                self.toggled.emit(self._pinned)
-
-    def reposition_near_bubble(self, bubble: QWidget) -> None:
-        bx = bubble.x() + (bubble.width() - self.width()) // 2
-        by = bubble.y() + bubble.height() + 4
-        screen = bubble.screen()
-        if not screen:
-            from PyQt6.QtWidgets import QApplication
-            screen = QApplication.primaryScreen()
-        if screen:
-            avail = screen.availableGeometry()
-            if by + self.height() > avail.bottom():
-                by = bubble.y() - self.height() - 4
-            bx = max(avail.left(), min(bx, avail.right() - self.width()))
-            by = max(avail.top(), min(by, avail.bottom() - self.height()))
-        self.move(bx, by)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if HIDE_FROM_CAPTURE and is_wda_supported():
-            hwnd = int(self.winId())
-            user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
-
-    def enterEvent(self, event):
-        self._is_hovered = True
-        self.update()
-
-    def leaveEvent(self, event):
-        self._is_hovered = False
-        self.update()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
-            self.set_pinned(not self._pinned)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        bg_alpha = 180 if (self._pinned or self._is_hovered) else 125
-        painter.setBrush(QBrush(QColor(255, 255, 255, bg_alpha)))
-        painter.setPen(QPen(QColor(190, 198, 210, 145 if self._is_hovered else 115), 1))
-        painter.drawEllipse(1, 1, 16, 16)
-
-        if self._pinned:
-            color = QColor(45, 50, 58, 240)
-            pen = QPen(color, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(QBrush(color))
-        else:
-            alpha = 225 if self._is_hovered else 175
-            color = QColor(75, 82, 92, alpha)
-            pen = QPen(color, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-
-        # Minimal upright pushpin: cap + tapered body + flange + needle
-        body = QPolygonF([
-            QPointF(7.2, 4.6),
-            QPointF(10.8, 4.6),
-            QPointF(11.4, 9.4),
-            QPointF(6.6, 9.4),
-        ])
-        painter.drawPolygon(body)
-        painter.drawLine(QPointF(6.4, 4.6), QPointF(11.6, 4.6))
-        painter.drawLine(QPointF(5.6, 9.4), QPointF(12.4, 9.4))
-        painter.drawLine(QPointF(9.0, 9.4), QPointF(9.0, 14.0))
-
-
 class StarToggleButton(QWidget):
     """
     Tiny 18x18 non-activating star toggle anchored above FloatingBubble.
@@ -680,10 +577,10 @@ class StarToggleButton(QWidget):
             screen = QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
-            # If Pin flipped above the dot near bottom edge, stack Star above Pin
+            # If Copy flipped above the dot near bottom edge, stack Star above Copy
             if bubble.y() + bubble.height() + 4 + 18 > avail.bottom():
                 by = bubble.y() - 18 - 4 - self.height() - 4
-            # If Star would clip above the top edge, place it below Pin instead
+            # If Star would clip above the top edge, place it below Copy instead
             if by < avail.top():
                 by = bubble.y() + bubble.height() + 4 + 18 + 4
             bx = max(avail.left(), min(bx, avail.right() - self.width()))
@@ -741,7 +638,7 @@ class StarToggleButton(QWidget):
 
 class CopyPasteButton(QWidget):
     """
-    Tiny 18x18 non-activating arm-and-type button anchored below PinToggleButton.
+    Tiny 18x18 non-activating arm-and-type button anchored below FloatingBubble.
     Visible only while PopupPanel is open.
     Outlined sheets = idle; filled dark sheets = armed or typing; brief check = done.
     Left-click only.
@@ -790,36 +687,17 @@ class CopyPasteButton(QWidget):
         self._just_pasted = False
         self.update()
 
-    def reposition_near_bubble(
-        self,
-        bubble: QWidget,
-        pin_btn: Optional[QWidget] = None,
-        star_btn: Optional[QWidget] = None,
-    ) -> None:
+    def reposition_near_bubble(self, bubble: QWidget) -> None:
         bx = bubble.x() + (bubble.width() - self.width()) // 2
-        step = self.height() + 4
-        by = bubble.y() + bubble.height() + 4 + step
+        by = bubble.y() + bubble.height() + 4
         screen = bubble.screen()
         if not screen:
             from PyQt6.QtWidgets import QApplication
             screen = QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
-            if pin_btn is not None:
-                pin_y = pin_btn.y()
-                star_y = star_btn.y() if star_btn is not None else (bubble.y() - step)
-                if pin_y > bubble.y():
-                    if star_y > pin_y:
-                        by = star_y + step
-                    elif pin_y + step + self.height() <= avail.bottom():
-                        by = pin_y + step
-                    else:
-                        by = star_y - step
-                else:
-                    by = min(pin_y, star_y) - step
-            else:
-                if by + self.height() > avail.bottom():
-                    by = bubble.y() - step * 2 - 4
+            if by + self.height() > avail.bottom():
+                by = bubble.y() - self.height() - 4
             bx = max(avail.left(), min(bx, avail.right() - self.width()))
             by = max(avail.top(), min(by, avail.bottom() - self.height()))
         self.move(bx, by)
@@ -987,10 +865,8 @@ class PopupPanel(QWidget):
         self.setMinimumSize(190, 115)
 
         self._anchor_bubble: Optional[QWidget] = anchor_bubble
-        self._pin_button: Optional[PinToggleButton] = None
         self._star_button: Optional[StarToggleButton] = None
         self._copy_button: Optional[CopyPasteButton] = None
-        self._stay_open: bool = False
         self._wheel_remainder: float = 0.0
         self.last_answer_text: str = ""
 
@@ -1039,20 +915,11 @@ class PopupPanel(QWidget):
     def set_anchor_bubble(self, bubble: QWidget):
         self._anchor_bubble = bubble
 
-    def set_pin_button(self, pin_button: Optional[PinToggleButton]):
-        self._pin_button = pin_button
-
     def set_star_button(self, star_button: Optional[StarToggleButton]):
         self._star_button = star_button
 
     def set_copy_button(self, copy_button: Optional[CopyPasteButton]):
         self._copy_button = copy_button
-
-    def set_stay_open(self, locked: bool):
-        self._stay_open = bool(locked)
-
-    def is_stay_open(self) -> bool:
-        return self._stay_open
 
     def set_lives(self, remaining: int, total: int, keep_forever: bool = False):
         if keep_forever:
@@ -1075,7 +942,7 @@ class PopupPanel(QWidget):
         self.status_label.show()
 
     def _on_global_mouse_press(self, global_pos: Optional[QPoint] = None):
-        if not self.isVisible() or self._stay_open:
+        if not self.isVisible():
             return
         pt = global_pos if global_pos is not None else QCursor.pos()
         if self.frameGeometry().contains(pt):
@@ -1084,12 +951,6 @@ class PopupPanel(QWidget):
             self._anchor_bubble is not None
             and self._anchor_bubble.isVisible()
             and self._anchor_bubble.frameGeometry().contains(pt)
-        ):
-            return
-        if (
-            self._pin_button is not None
-            and self._pin_button.isVisible()
-            and self._pin_button.frameGeometry().contains(pt)
         ):
             return
         if (
@@ -1181,19 +1042,13 @@ class PopupPanel(QWidget):
             pass
         if HIDE_FROM_CAPTURE and is_wda_supported():
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
-        if self._pin_button is not None:
-            if self._anchor_bubble is not None:
-                self._pin_button.reposition_near_bubble(self._anchor_bubble)
-            self._pin_button.show()
         if self._star_button is not None:
             if self._anchor_bubble is not None:
                 self._star_button.reposition_near_bubble(self._anchor_bubble)
             self._star_button.show()
         if self._copy_button is not None:
             if self._anchor_bubble is not None:
-                self._copy_button.reposition_near_bubble(
-                    self._anchor_bubble, pin_btn=self._pin_button, star_btn=self._star_button
-                )
+                self._copy_button.reposition_near_bubble(self._anchor_bubble)
             self._copy_button.show()
 
     def hideEvent(self, event):
@@ -1201,8 +1056,6 @@ class PopupPanel(QWidget):
         ScopedOutsideClickHook.unregister_callback(self._on_global_mouse_press)
         ScopedOutsideClickHook.unregister_wheel_callback(self._handle_global_wheel)
         self._wheel_remainder = 0.0
-        if self._pin_button is not None:
-            self._pin_button.hide()
         if self._star_button is not None:
             self._star_button.hide()
         if self._copy_button is not None:

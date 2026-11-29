@@ -30,7 +30,7 @@ from src.config import (
 from src.capture import capture_active_monitor, get_cursor_phys_pos, hide_and_grab
 from src.ai_backend import create_backend, AIBackend, extract_answer_only
 from src.floating_ui import (
-    FloatingBubble, PopupPanel, PinToggleButton, StarToggleButton,
+    FloatingBubble, PopupPanel, StarToggleButton,
     CopyPasteButton, DoneSnipButton, ScopedOutsideClickHook, ScopedEscapeHook,
     normalize_text_for_typing, send_char,
 )
@@ -62,15 +62,12 @@ class QuickReadApp:
             saved_pos = (self.card._state["dot_x"], self.card._state["dot_y"])
 
         self.bubble = FloatingBubble(init_pos=saved_pos)
-        self.pin_btn = PinToggleButton()
         self.star_btn = StarToggleButton()
         self.copy_btn = CopyPasteButton()
         self.done_btn = DoneSnipButton()
         self.card.set_anchor_bubble(self.bubble)
-        self.card.set_pin_button(self.pin_btn)
         self.card.set_star_button(self.star_btn)
         self.card.set_copy_button(self.copy_btn)
-        self.pin_btn.toggled.connect(self.card.set_stay_open)
         self.star_btn.toggled.connect(self._on_star_toggled)
         self.copy_btn.clicked.connect(self._on_copy_clicked)
         self.done_btn.clicked.connect(self.on_done_clicked)
@@ -131,9 +128,8 @@ class QuickReadApp:
         self.card.set_status("Ready" if self.backend.is_logged_in() else "Not logged in - uploads may fail")
 
     def _reposition_bubble_accessories(self):
-        self.pin_btn.reposition_near_bubble(self.bubble)
         self.star_btn.reposition_near_bubble(self.bubble)
-        self.copy_btn.reposition_near_bubble(self.bubble, pin_btn=self.pin_btn, star_btn=self.star_btn)
+        self.copy_btn.reposition_near_bubble(self.bubble)
         self.done_btn.reposition_near_bubble(self.bubble)
 
     def _current_answer_text(self) -> str:
@@ -181,7 +177,7 @@ class QuickReadApp:
         if self.bubble.isVisible() and self.bubble.frameGeometry().contains(pt):
             self._cancel_armed_paste()
             return
-        for ctrl in (self.copy_btn, self.pin_btn, self.star_btn, self.done_btn):
+        for ctrl in (self.copy_btn, self.star_btn, self.done_btn):
             if ctrl.isVisible() and ctrl.frameGeometry().contains(pt):
                 return
         self._paste_armed = False
@@ -347,7 +343,7 @@ class QuickReadApp:
             return capture_active_monitor(cursor_phys=cursor_phys)
 
         full_img, mon_bounds = hide_and_grab(
-            [self.bubble, self.pin_btn, self.star_btn, self.copy_btn, self.done_btn],
+            [self.bubble, self.star_btn, self.copy_btn, self.done_btn],
             grab_active,
         )
         origin_phys = (mon_bounds[0], mon_bounds[1])
@@ -423,8 +419,6 @@ class QuickReadApp:
         self._pending_snips.clear()
         self.card.hide()
         self.card.deleteLater()
-        self.pin_btn.hide()
-        self.pin_btn.deleteLater()
         self.star_btn.hide()
         self.star_btn.deleteLater()
         self.copy_btn.hide()

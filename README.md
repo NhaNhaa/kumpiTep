@@ -36,8 +36,7 @@ python main.py
 | **Answer Box**                             | Translucent light-white & **100% click-through** (clicks pass straight to apps underneath). Hover over long answers and use your **scroll wheel or two-finger touchpad** to scroll.                                    |
 | **Lives (`2/2`)** *(top-left)*         | Outside left-click hides the box for free. Clicking the dot toggles the same answer up to 2 times (`2/2 → 1/2 → 0/2`); the next dot click clears it and starts a new snip.                                                     |
 | **Star (`☆` / `★`)** *(above dot)* | Shown while the answer box is open. Turn ON (`★`, shows `∞`) to keep the same answer across unlimited close/re-open cycles without spending lives.                                                                           |
-| **Pin (`📌`)** *(below dot)*           | Shown while the answer box is open. Turn ON (filled) to keep the box open when clicking outside; clicking the dot still hides/re-opens it.                                                                                         |
-| **Copy / Type (`⧉`)** *(below pin)*   | Shown while the answer box is open. Left-click to arm the `Answer:` text (without touching your clipboard), then left-click any input box to type it out letter by letter (`Esc` or clicking the icon/dot cancels mid-typing). |
+| **Copy / Type (`⧉`)** *(below dot)*   | Shown while the answer box is open. Left-click to arm the `Answer:` text (without touching your clipboard), then left-click any input box to type it out letter by letter (`Esc` or clicking the icon/dot cancels mid-typing). |
 | **System Tray Icon**                       | Right-click the tray icon to **Show / Locate Dot**, re-open **Google Login / Verify...**, or **Quit** cleanly.                                                                                                   |
 
 ## Optional: Gemini API Mode
@@ -79,9 +78,9 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 
 ### Step 5
 
-![Answer displayed with Pin turned on](images/05.png)
+![Answer displayed in the box](images/05.png)
 
-**Explanation:** Your answer appears inside the box (hover and scroll if it is long), and clicking the Pin icon below the circle turns it solid black so the box stays open even when you click elsewhere on the screen.
+**Explanation:** Your answer appears inside the box (hover and scroll if it is long), and clicking outside hides it automatically.
 
 ### Step 6
 
@@ -91,7 +90,7 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 
 ### Step 7
 
-![Top-left 2/2 reopen counter with Star and Pin off](images/07.png)
+![Top-left 2/2 reopen counter with Star off](images/07.png)
 
 **Explanation:** When the Star is off, the `2/2` number in the top-left shows how many times you can click the circle to hide and reopen the same answer (`2/2` → `1/2` → `0/2`) before the next click starts a new snip.
 
@@ -99,6 +98,6 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 
 - **Focus on the `Answer:` section at the top** — every reply has two parts (`Answer:` on top and `Explanation:` below), so you can just focus on the `Answer:` part.
 - **Left-click only** — right-clicking does nothing on the circle, icons, or snip screen (do a quick tiny left-click without dragging to cancel a snip).
-- **Outside clicks close the box automatically** — turn on **Pin** to keep it open while you click elsewhere, or turn on **Star** (`∞`) to keep the same answer saved every time you close and reopen it.
-- **No copying or selecting inside the answer box** — clicks pass straight through to the app behind it (just hover and scroll to read long answers, or use the **Copy / Type** icon below **Pin** to type the `Answer:` text into any field).
+- **Outside clicks close the box automatically** — turn on **Star** (`∞`) to keep the same answer saved every time you close and reopen it.
+- **No copying or selecting inside the answer box** — clicks pass straight through to the app behind it (just hover and scroll to read long answers, or use the **Copy / Type** icon below the dot to type the `Answer:` text into any field).
 - **Visible in screenshots & video calls by default** — set `HIDE_FROM_CAPTURE = True` in `src/config.py` if you want the dot, icons, and answer box hidden from screenshots and screen sharing.
