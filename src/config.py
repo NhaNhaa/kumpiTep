@@ -40,4 +40,8 @@ LOGIN_AUTOCLOSE_MS = 1500   # close login window this long after a session is de
 MAX_UPLOAD_IMAGE_DIM = 1600  # cap longest edge (px) before uploading HiDPI snips
 DOT_SPARE_LIVES = 2          # spare dot clicks before next click starts a new snip
 MAX_SNIP_IMAGES = 5          # max queued snips per question before auto-Done
+PASTE_ARM_TIMEOUT_MS = 15000 # auto-disarm left-click paste mode if unused
+PASTE_DELAY_MS = 60          # wait after left-click release before typing first character
+TYPE_CHAR_INTERVAL_MS = 20   # delay between typed characters (~50 chars/sec)
+HIDE_FROM_CAPTURE = False    # hide overlay windows from screenshots & video calls (WDA_EXCLUDEFROMCAPTURE)
 

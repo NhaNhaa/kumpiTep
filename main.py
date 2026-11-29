@@ -19,14 +19,21 @@ os.environ.setdefault(
 from PyQt6.QtWidgets import (
     QApplication, QSystemTrayIcon, QMenu
 )
-from PyQt6.QtCore import Qt, QLockFile, QTimer
+from PyQt6.QtCore import Qt, QLockFile, QTimer, QPoint
 from PyQt6.QtGui import QIcon, QPixmap, QColor, QPainter, QCursor, QScreen
 from PIL import Image
 
-from src.config import APP_DATA_DIR, DEFAULT_IMAGE_PROMPT, DOT_SPARE_LIVES, MAX_SNIP_IMAGES
+from src.config import (
+    APP_DATA_DIR, DEFAULT_IMAGE_PROMPT, DOT_SPARE_LIVES, MAX_SNIP_IMAGES,
+    PASTE_ARM_TIMEOUT_MS, PASTE_DELAY_MS, TYPE_CHAR_INTERVAL_MS,
+)
 from src.capture import capture_active_monitor, get_cursor_phys_pos, hide_and_grab
-from src.ai_backend import create_backend, AIBackend
-from src.floating_ui import FloatingBubble, PopupPanel, PinToggleButton, StarToggleButton, DoneSnipButton
+from src.ai_backend import create_backend, AIBackend, extract_answer_only
+from src.floating_ui import (
+    FloatingBubble, PopupPanel, PinToggleButton, StarToggleButton,
+    CopyPasteButton, DoneSnipButton, ScopedOutsideClickHook, ScopedEscapeHook,
+    normalize_text_for_typing, send_char,
+)
 from src.snip_overlay import SnipOverlay
 
 
@@ -57,12 +64,15 @@ class QuickReadApp:
         self.bubble = FloatingBubble(init_pos=saved_pos)
         self.pin_btn = PinToggleButton()
         self.star_btn = StarToggleButton()
+        self.copy_btn = CopyPasteButton()
         self.done_btn = DoneSnipButton()
         self.card.set_anchor_bubble(self.bubble)
         self.card.set_pin_button(self.pin_btn)
         self.card.set_star_button(self.star_btn)
+        self.card.set_copy_button(self.copy_btn)
         self.pin_btn.toggled.connect(self.card.set_stay_open)
         self.star_btn.toggled.connect(self._on_star_toggled)
+        self.copy_btn.clicked.connect(self._on_copy_clicked)
         self.done_btn.clicked.connect(self.on_done_clicked)
         self.bubble.moved.connect(lambda _x, _y: self._reposition_bubble_accessories())
         self.bubble.position_changed.connect(self._on_bubble_moved)
@@ -72,6 +82,20 @@ class QuickReadApp:
         self._has_captured_once: bool = False
         self._reopen_lives: int = 0
         self._keep_answer_forever: bool = False
+        self._paste_armed: bool = False
+        self._pending_type_text: str = ""
+        self._typing_text: str = ""
+        self._typing_index: int = 0
+        self._typing_active: bool = False
+        self._paste_timeout_timer = QTimer(self.bubble)
+        self._paste_timeout_timer.setSingleShot(True)
+        self._paste_timeout_timer.timeout.connect(self._cancel_armed_paste)
+        self._paste_delay_timer = QTimer(self.bubble)
+        self._paste_delay_timer.setSingleShot(True)
+        self._paste_delay_timer.timeout.connect(self._perform_armed_paste)
+        self._type_char_timer = QTimer(self.bubble)
+        self._type_char_timer.setSingleShot(True)
+        self._type_char_timer.timeout.connect(self._type_next_char)
         self._last_snip_image: Optional[Image.Image] = None
         self._last_snip_images: list[Image.Image] = []
         self._cached_answer: Optional[str] = None
@@ -109,7 +133,96 @@ class QuickReadApp:
     def _reposition_bubble_accessories(self):
         self.pin_btn.reposition_near_bubble(self.bubble)
         self.star_btn.reposition_near_bubble(self.bubble)
+        self.copy_btn.reposition_near_bubble(self.bubble, pin_btn=self.pin_btn, star_btn=self.star_btn)
         self.done_btn.reposition_near_bubble(self.bubble)
+
+    def _current_answer_text(self) -> str:
+        raw = (self.card.last_answer_text or "").strip()
+        if not raw:
+            area = self.card._find_scroll_area()
+            if area is not None and hasattr(area, "toPlainText"):
+                live = area.toPlainText().strip()
+                if live and not live.startswith(("Sending ", "Thinking...")):
+                    raw = live
+        return extract_answer_only(raw)
+
+    def _on_copy_clicked(self):
+        if self._paste_armed or self._typing_active:
+            self._cancel_armed_paste()
+            return
+        answer_only = normalize_text_for_typing(self._current_answer_text())
+        if not answer_only:
+            return
+        self._pending_type_text = answer_only
+        self._paste_armed = True
+        self.copy_btn.set_armed(True)
+        ScopedOutsideClickHook.register_mouseup_callback(self._on_global_mouse_up)
+        self._paste_timeout_timer.start(PASTE_ARM_TIMEOUT_MS)
+
+    def _cancel_armed_paste(self):
+        self._paste_timeout_timer.stop()
+        self._paste_delay_timer.stop()
+        self._type_char_timer.stop()
+        was_active = self._paste_armed or self._typing_active
+        self._paste_armed = False
+        self._typing_active = False
+        self._pending_type_text = ""
+        self._typing_text = ""
+        self._typing_index = 0
+        ScopedOutsideClickHook.unregister_mouseup_callback(self._on_global_mouse_up)
+        ScopedEscapeHook.unregister_callback(self._cancel_armed_paste)
+        if was_active:
+            self.copy_btn.set_armed(False)
+
+    def _on_global_mouse_up(self, global_pos: Optional[QPoint] = None):
+        if not self._paste_armed:
+            return
+        pt = global_pos if global_pos is not None else QCursor.pos()
+        if self.bubble.isVisible() and self.bubble.frameGeometry().contains(pt):
+            self._cancel_armed_paste()
+            return
+        for ctrl in (self.copy_btn, self.pin_btn, self.star_btn, self.done_btn):
+            if ctrl.isVisible() and ctrl.frameGeometry().contains(pt):
+                return
+        self._paste_armed = False
+        self._paste_timeout_timer.stop()
+        ScopedOutsideClickHook.unregister_mouseup_callback(self._on_global_mouse_up)
+        if not self._pending_type_text:
+            self.copy_btn.set_armed(False)
+            return
+        self._typing_text = self._pending_type_text
+        self._pending_type_text = ""
+        self._typing_index = 0
+        self._typing_active = True
+        ScopedEscapeHook.register_callback(self._cancel_armed_paste)
+        self._paste_delay_timer.start(PASTE_DELAY_MS)
+
+    def _perform_armed_paste(self):
+        self._type_next_char()
+
+    def _type_next_char(self):
+        if not self._typing_active or self._typing_index >= len(self._typing_text):
+            self._finish_typing()
+            return
+        ch = self._typing_text[self._typing_index]
+        self._typing_index += 1
+        send_char(ch)
+        if not self._typing_active:
+            return
+        if self._typing_index >= len(self._typing_text):
+            self._finish_typing()
+        else:
+            self._type_char_timer.start(TYPE_CHAR_INTERVAL_MS)
+
+    def _finish_typing(self):
+        self._type_char_timer.stop()
+        if not self._typing_active:
+            return
+        self._typing_active = False
+        self._typing_text = ""
+        self._typing_index = 0
+        ScopedEscapeHook.unregister_callback(self._cancel_armed_paste)
+        self.copy_btn.flash_pasted()
 
     def _on_star_toggled(self, keep: bool):
         self._keep_answer_forever = bool(keep)
@@ -181,6 +294,7 @@ class QuickReadApp:
         self.backend.display_cached("")
 
     def on_dot_clicked(self):
+        self._cancel_armed_paste()
         if self._pending_snips:
             self.start_manual_snip()
             return
@@ -208,6 +322,7 @@ class QuickReadApp:
         self.on_dot_clicked()
 
     def start_manual_snip(self):
+        self._cancel_armed_paste()
         if self._login_pending:
             self.backend.open_login_helper(modal=False)
             return
@@ -231,7 +346,10 @@ class QuickReadApp:
         def grab_active():
             return capture_active_monitor(cursor_phys=cursor_phys)
 
-        full_img, mon_bounds = hide_and_grab([self.bubble, self.pin_btn, self.star_btn, self.done_btn], grab_active)
+        full_img, mon_bounds = hide_and_grab(
+            [self.bubble, self.pin_btn, self.star_btn, self.copy_btn, self.done_btn],
+            grab_active,
+        )
         origin_phys = (mon_bounds[0], mon_bounds[1])
         self._open_snip_overlay(full_img, origin_phys, screen)
 
@@ -297,6 +415,7 @@ class QuickReadApp:
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._cancel_armed_paste()
         if self._active_snip is not None:
             self._active_snip.hide()
             self._active_snip.deleteLater()
@@ -308,6 +427,8 @@ class QuickReadApp:
         self.pin_btn.deleteLater()
         self.star_btn.hide()
         self.star_btn.deleteLater()
+        self.copy_btn.hide()
+        self.copy_btn.deleteLater()
         self.done_btn.hide()
         self.done_btn.deleteLater()
         self.bubble.hide()

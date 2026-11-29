@@ -723,6 +723,44 @@ def _promote_answer_section(text: str) -> str:
     return f"{answer_block}\n\n{rest_block}" if rest_block else answer_block
 
 
+def extract_answer_only(text: str) -> str:
+    """Return only the body of the top-level Answer section (no 'Answer:' label or 'Explanation:')."""
+    if not text or not text.strip():
+        return ""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")
+
+    ans_idx = None
+    exp_idx = None
+    for idx, line in enumerate(lines):
+        if line != line.lstrip():
+            continue
+        low = line.strip().lower()
+        if ans_idx is None and re.match(r"^answer\s*:", low):
+            ans_idx = idx
+        elif exp_idx is None and re.match(r"^explanation\s*:", low):
+            exp_idx = idx
+
+    if ans_idx is not None:
+        first_rest = re.sub(r"^answer\s*:\s*", "", lines[ans_idx].strip(), flags=re.IGNORECASE)
+        end_idx = exp_idx if (exp_idx is not None and exp_idx > ans_idx) else len(lines)
+        body_lines = ([first_rest] if first_rest else []) + lines[ans_idx + 1:end_idx]
+    elif exp_idx is not None and exp_idx > 0:
+        body_lines = lines[:exp_idx]
+    else:
+        body_lines = lines
+
+    while body_lines and not body_lines[0].strip():
+        body_lines.pop(0)
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+    body = "\n".join(body_lines)
+
+    m = re.match(r"^```[^\n]*\n(.*?)\n```$", body.strip(), flags=re.DOTALL)
+    if m and "```" not in m.group(1):
+        body = m.group(1).strip("\n\r")
+    return body or text.strip()
+
+
 def _create_transparent_browser(parent: Optional[QWidget] = None) -> QTextBrowser:
     view = QTextBrowser(parent)
     view.setOpenExternalLinks(False)

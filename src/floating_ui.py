@@ -14,7 +14,7 @@ from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QCursor, QPolygonF, QFon
 
 from .config import (
     DRAG_THRESHOLD_PX, STATE_FILE,
-    DEFAULT_CARD_W, DEFAULT_CARD_H
+    DEFAULT_CARD_W, DEFAULT_CARD_H, HIDE_FROM_CAPTURE,
 )
 from .capture import is_wda_supported, WDA_EXCLUDEFROMCAPTURE
 
@@ -27,10 +27,16 @@ WH_MOUSE_LL = 14
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
 WM_MBUTTONDOWN = 0x0207
 WM_MOUSEWHEEL = 0x020A
+VK_RETURN = 0x0D
 VK_ESCAPE = 0x1B
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+ULONG_PTR = ctypes.c_size_t
 
 WCA_ACCENT_POLICY = 19
 ACCENT_ENABLE_BLURBEHIND = 3
@@ -118,6 +124,51 @@ class MSLLHOOKSTRUCT(ctypes.Structure):
     ]
 
 
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("u", _INPUT_UNION),
+    ]
+
+
 HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
 
 user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
@@ -132,8 +183,54 @@ user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 user32.SetWindowLongW.restype = wintypes.LONG
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wintypes.UINT
 kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
 kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+
+def normalize_text_for_typing(text: str) -> str:
+    """Normalize line endings and expand tabs so browser textareas keep focus."""
+    if not text:
+        return ""
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+
+
+def _build_char_inputs(ch: str):
+    """Build Win32 KEYBDINPUT press/release events for a single character."""
+    if not ch:
+        return (INPUT * 0)()
+    if ch in ("\n", "\r"):
+        arr = (INPUT * 2)()
+        arr[0].type = INPUT_KEYBOARD
+        arr[0].ki.wVk = VK_RETURN
+        arr[0].ki.dwFlags = 0
+        arr[1].type = INPUT_KEYBOARD
+        arr[1].ki.wVk = VK_RETURN
+        arr[1].ki.dwFlags = KEYEVENTF_KEYUP
+        return arr
+
+    raw = ch.encode("utf-16-le")
+    units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+    specs = [(u, KEYEVENTF_UNICODE) for u in units] + [
+        (u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP) for u in units
+    ]
+    arr = (INPUT * len(specs))()
+    for idx, (unit, flags) in enumerate(specs):
+        arr[idx].type = INPUT_KEYBOARD
+        arr[idx].ki.wVk = 0
+        arr[idx].ki.wScan = unit
+        arr[idx].ki.dwFlags = flags
+    return arr
+
+
+def send_char(ch: str) -> bool:
+    """Sends a single character as Windows keyboard down/up input to the focused window."""
+    inputs = _build_char_inputs(ch)
+    count = len(inputs)
+    if count == 0:
+        return False
+    return user32.SendInput(count, inputs, ctypes.sizeof(INPUT)) == count
 
 
 class ScopedEscapeHook:
@@ -158,6 +255,11 @@ class ScopedEscapeHook:
             cls._callbacks.remove(cb)
         if not cls._callbacks:
             cls._remove_hook()
+
+    @classmethod
+    def trigger(cls):
+        for cb in list(cls._callbacks):
+            cb()
 
     @classmethod
     def _ensure_hook(cls):
@@ -196,14 +298,16 @@ class ScopedEscapeHook:
 
 class ScopedOutsideClickHook:
     """
-    Installs WH_MOUSE_LL only while PopupPanel is visible.
+    Installs WH_MOUSE_LL while PopupPanel is visible or one-shot paste mode is armed.
     - Hides the non-activating PopupPanel on outside left-click (without consuming clicks).
     - Routes WM_MOUSEWHEEL to PopupPanel when hovering over overflowing answer text,
       keeping PopupPanel 100% unclickable while enabling mouse-wheel/touchpad scrolling.
+    - Notifies one-shot paste listeners on WM_LBUTTONUP (without consuming clicks).
     """
     _hook = None
     _callbacks = []
     _wheel_callbacks = []
+    _mouseup_callbacks = []
     _proc = None
     _atexit_bound = False
 
@@ -217,7 +321,7 @@ class ScopedOutsideClickHook:
     def unregister_callback(cls, cb: Callable[[Optional[QPoint]], None]):
         if cb in cls._callbacks:
             cls._callbacks.remove(cb)
-        if not cls._callbacks and not cls._wheel_callbacks:
+        if not cls._callbacks and not cls._wheel_callbacks and not cls._mouseup_callbacks:
             cls._remove_hook()
 
     @classmethod
@@ -230,13 +334,32 @@ class ScopedOutsideClickHook:
     def unregister_wheel_callback(cls, cb: Callable[[int, int, int], bool]):
         if cb in cls._wheel_callbacks:
             cls._wheel_callbacks.remove(cb)
-        if not cls._callbacks and not cls._wheel_callbacks:
+        if not cls._callbacks and not cls._wheel_callbacks and not cls._mouseup_callbacks:
+            cls._remove_hook()
+
+    @classmethod
+    def register_mouseup_callback(cls, cb: Callable[[Optional[QPoint]], None]):
+        if cb not in cls._mouseup_callbacks:
+            cls._mouseup_callbacks.append(cb)
+        cls._ensure_hook()
+
+    @classmethod
+    def unregister_mouseup_callback(cls, cb: Callable[[Optional[QPoint]], None]):
+        if cb in cls._mouseup_callbacks:
+            cls._mouseup_callbacks.remove(cb)
+        if not cls._callbacks and not cls._wheel_callbacks and not cls._mouseup_callbacks:
             cls._remove_hook()
 
     @classmethod
     def trigger_at(cls, global_pos: Optional[QPoint] = None):
         pos = global_pos if global_pos is not None else QCursor.pos()
         for cb in list(cls._callbacks):
+            cb(pos)
+
+    @classmethod
+    def trigger_mouseup_at(cls, global_pos: Optional[QPoint] = None):
+        pos = global_pos if global_pos is not None else QCursor.pos()
+        for cb in list(cls._mouseup_callbacks):
             cb(pos)
 
     @classmethod
@@ -259,8 +382,10 @@ class ScopedOutsideClickHook:
         if cls._hook is None:
             def hook_callback(nCode, wParam, lParam):
                 if nCode == 0:
-                    if wParam == WM_LBUTTONDOWN:
+                    if wParam == WM_LBUTTONDOWN and cls._callbacks:
                         QTimer.singleShot(0, cls.trigger_at)
+                    elif wParam == WM_LBUTTONUP and cls._mouseup_callbacks:
+                        QTimer.singleShot(0, cls.trigger_mouseup_at)
                     elif wParam == WM_MOUSEWHEEL and cls._wheel_callbacks:
                         ms = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
                         delta = ctypes.c_short((ms.mouseData >> 16) & 0xFFFF).value
@@ -284,6 +409,7 @@ class ScopedOutsideClickHook:
             cls._proc = None
         cls._callbacks.clear()
         cls._wheel_callbacks.clear()
+        cls._mouseup_callbacks.clear()
 
 
 class FloatingBubble(QWidget):
@@ -320,7 +446,7 @@ class FloatingBubble(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if is_wda_supported():
+        if HIDE_FROM_CAPTURE and is_wda_supported():
             hwnd = int(self.winId())
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
 
@@ -458,7 +584,7 @@ class PinToggleButton(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if is_wda_supported():
+        if HIDE_FROM_CAPTURE and is_wda_supported():
             hwnd = int(self.winId())
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
 
@@ -566,7 +692,7 @@ class StarToggleButton(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if is_wda_supported():
+        if HIDE_FROM_CAPTURE and is_wda_supported():
             hwnd = int(self.winId())
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
 
@@ -611,6 +737,146 @@ class StarToggleButton(QWidget):
             r = r_outer if i % 2 == 0 else r_inner
             pts.append(QPointF(cx + r * math.cos(angle), cy + r * math.sin(angle)))
         painter.drawPolygon(QPolygonF(pts))
+
+
+class CopyPasteButton(QWidget):
+    """
+    Tiny 18x18 non-activating arm-and-type button anchored below PinToggleButton.
+    Visible only while PopupPanel is open.
+    Outlined sheets = idle; filled dark sheets = armed or typing; brief check = done.
+    Left-click only.
+    """
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resize(18, 18)
+
+        self._armed = False
+        self._just_pasted = False
+        self._is_hovered = False
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.timeout.connect(self._clear_flash)
+
+    def is_armed(self) -> bool:
+        return self._armed
+
+    def set_armed(self, armed: bool) -> None:
+        armed = bool(armed)
+        if armed:
+            self._flash_timer.stop()
+            self._just_pasted = False
+        if self._armed != armed or armed:
+            self._armed = armed
+            self.update()
+
+    def flash_pasted(self, duration_ms: int = 500) -> None:
+        self._armed = False
+        self._just_pasted = True
+        self.update()
+        self._flash_timer.start(duration_ms)
+
+    def _clear_flash(self) -> None:
+        self._just_pasted = False
+        self.update()
+
+    def reposition_near_bubble(
+        self,
+        bubble: QWidget,
+        pin_btn: Optional[QWidget] = None,
+        star_btn: Optional[QWidget] = None,
+    ) -> None:
+        bx = bubble.x() + (bubble.width() - self.width()) // 2
+        step = self.height() + 4
+        by = bubble.y() + bubble.height() + 4 + step
+        screen = bubble.screen()
+        if not screen:
+            from PyQt6.QtWidgets import QApplication
+            screen = QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            if pin_btn is not None:
+                pin_y = pin_btn.y()
+                star_y = star_btn.y() if star_btn is not None else (bubble.y() - step)
+                if pin_y > bubble.y():
+                    if star_y > pin_y:
+                        by = star_y + step
+                    elif pin_y + step + self.height() <= avail.bottom():
+                        by = pin_y + step
+                    else:
+                        by = star_y - step
+                else:
+                    by = min(pin_y, star_y) - step
+            else:
+                if by + self.height() > avail.bottom():
+                    by = bubble.y() - step * 2 - 4
+            bx = max(avail.left(), min(bx, avail.right() - self.width()))
+            by = max(avail.top(), min(by, avail.bottom() - self.height()))
+        self.move(bx, by)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if HIDE_FROM_CAPTURE and is_wda_supported():
+            hwnd = int(self.winId())
+            user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
+
+    def enterEvent(self, event):
+        self._is_hovered = True
+        self.update()
+
+    def leaveEvent(self, event):
+        self._is_hovered = False
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        bg_alpha = 180 if (self._armed or self._just_pasted or self._is_hovered) else 125
+        painter.setBrush(QBrush(QColor(255, 255, 255, bg_alpha)))
+        painter.setPen(QPen(QColor(190, 198, 210, 145 if self._is_hovered else 115), 1))
+        painter.drawEllipse(1, 1, 16, 16)
+
+        if self._just_pasted:
+            color = QColor(45, 50, 58, 240)
+            pen = QPen(color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(QPointF(5.5, 9.4), QPointF(7.9, 11.8))
+            painter.drawLine(QPointF(7.9, 11.8), QPointF(12.7, 6.6))
+            return
+
+        if self._armed:
+            color = QColor(45, 50, 58, 240)
+            pen = QPen(color, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(QBrush(color))
+        else:
+            alpha = 225 if self._is_hovered else 175
+            color = QColor(75, 82, 92, alpha)
+            pen = QPen(color, 1.15, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Back sheet (top-left L edge)
+        painter.drawLine(QPointF(5.2, 5.0), QPointF(10.2, 5.0))
+        painter.drawLine(QPointF(5.2, 5.0), QPointF(5.2, 10.6))
+        # Front sheet (bottom-right)
+        painter.drawRoundedRect(7, 7, 6, 6, 1.0, 1.0)
 
 
 class DoneSnipButton(QWidget):
@@ -665,7 +931,7 @@ class DoneSnipButton(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if is_wda_supported():
+        if HIDE_FROM_CAPTURE and is_wda_supported():
             hwnd = int(self.winId())
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
 
@@ -723,6 +989,7 @@ class PopupPanel(QWidget):
         self._anchor_bubble: Optional[QWidget] = anchor_bubble
         self._pin_button: Optional[PinToggleButton] = None
         self._star_button: Optional[StarToggleButton] = None
+        self._copy_button: Optional[CopyPasteButton] = None
         self._stay_open: bool = False
         self._wheel_remainder: float = 0.0
         self.last_answer_text: str = ""
@@ -778,6 +1045,9 @@ class PopupPanel(QWidget):
     def set_star_button(self, star_button: Optional[StarToggleButton]):
         self._star_button = star_button
 
+    def set_copy_button(self, copy_button: Optional[CopyPasteButton]):
+        self._copy_button = copy_button
+
     def set_stay_open(self, locked: bool):
         self._stay_open = bool(locked)
 
@@ -826,6 +1096,12 @@ class PopupPanel(QWidget):
             self._star_button is not None
             and self._star_button.isVisible()
             and self._star_button.frameGeometry().contains(pt)
+        ):
+            return
+        if (
+            self._copy_button is not None
+            and self._copy_button.isVisible()
+            and self._copy_button.frameGeometry().contains(pt)
         ):
             return
         self.hide()
@@ -903,7 +1179,7 @@ class PopupPanel(QWidget):
             )
         except Exception:
             pass
-        if is_wda_supported():
+        if HIDE_FROM_CAPTURE and is_wda_supported():
             user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), wintypes.DWORD(WDA_EXCLUDEFROMCAPTURE))
         if self._pin_button is not None:
             if self._anchor_bubble is not None:
@@ -913,6 +1189,12 @@ class PopupPanel(QWidget):
             if self._anchor_bubble is not None:
                 self._star_button.reposition_near_bubble(self._anchor_bubble)
             self._star_button.show()
+        if self._copy_button is not None:
+            if self._anchor_bubble is not None:
+                self._copy_button.reposition_near_bubble(
+                    self._anchor_bubble, pin_btn=self._pin_button, star_btn=self._star_button
+                )
+            self._copy_button.show()
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -923,6 +1205,8 @@ class PopupPanel(QWidget):
             self._pin_button.hide()
         if self._star_button is not None:
             self._star_button.hide()
+        if self._copy_button is not None:
+            self._copy_button.hide()
 
     def _load_state(self) -> Dict[str, Any]:
         if STATE_FILE.exists():
