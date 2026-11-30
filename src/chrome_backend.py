@@ -179,6 +179,49 @@ CHECK_PREUPLOAD_JS = r"""
 })()
 """
 
+CHECK_IMAGE_ATTACHED_JS = r"""
+(function() {
+    const boxes = document.querySelectorAll('textarea, input[name="q"], [contenteditable="true"], [role="textbox"]');
+    let box = null;
+    for (const b of boxes) {
+        const r = b.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && !b.disabled) {
+            box = b;
+            break;
+        }
+    }
+    const container = (box && (box.closest('form') || box.parentElement?.parentElement)) || document.body;
+    if (!container) return 'waiting';
+
+    if (container.querySelector('[role="progressbar"], [aria-busy="true"]')) {
+        return 'uploading';
+    }
+
+    const removeRe = /^(remove|delete|clear)\b|\b(remove|delete)\s+(image|file|photo|attachment)\b/i;
+    for (const el of container.querySelectorAll('button[aria-label], [role="button"][aria-label]')) {
+        const r = el.getBoundingClientRect();
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (r.width > 0 && r.height > 0 && removeRe.test(aria)) {
+            return 'ready';
+        }
+    }
+
+    for (const img of container.querySelectorAll('img')) {
+        const r = img.getBoundingClientRect();
+        if (r.width < 20 || r.height < 20) continue;
+        const src = img.getAttribute('src') || '';
+        const alt = img.getAttribute('alt') || '';
+        if (src.startsWith('blob:') || src.startsWith('data:')
+                || src.startsWith('https://encrypted-') || src.startsWith('https://lh3.')
+                || /preview|attachment|uploaded/i.test(alt)) {
+            return 'ready';
+        }
+    }
+
+    return 'waiting';
+})()
+"""
+
 
 def build_check_home_ready_js(home_url: str) -> str:
     base = home_url.split("#", 1)[0].split("?", 1)[0]
@@ -1009,7 +1052,46 @@ class ChromeBackend(AIBackend):
             })
         self.status_changed.emit("Thinking...")
         self._submit_deadline = time.monotonic() + 25.0
-        QTimer.singleShot(80, lambda: self._type_prompt() if op == self._op_token else None)
+        attach_deadline = time.monotonic() + 3.5
+        QTimer.singleShot(
+            120,
+            lambda: self._wait_for_attachment(op, attach_deadline, seen_uploading=False),
+        )
+
+    def _wait_for_attachment(self, op: int, attach_deadline: float, seen_uploading: bool) -> None:
+        if op != self._op_token or not self._cdp_ready or not self._awaiting_submit:
+            return
+
+        def on_state(state):
+            if op != self._op_token or not self._cdp_ready or not self._awaiting_submit:
+                return
+            if state == "ready":
+                self._type_prompt()
+                return
+            now = time.monotonic()
+            if state == "uploading":
+                if now > self._submit_deadline:
+                    self._upload_failed()
+                    return
+                QTimer.singleShot(
+                    120,
+                    lambda: self._wait_for_attachment(op, attach_deadline, seen_uploading=True),
+                )
+                return
+            # state == "waiting" (no preview or progressbar detected yet)
+            deadline = self._submit_deadline if seen_uploading else attach_deadline
+            if now > deadline:
+                if not seen_uploading and self._upload_attempts == 0:
+                    self._try_click_upload_button()
+                else:
+                    self._upload_failed()
+                return
+            QTimer.singleShot(
+                120,
+                lambda: self._wait_for_attachment(op, attach_deadline, seen_uploading=seen_uploading),
+            )
+
+        self._eval(CHECK_IMAGE_ATTACHED_JS, on_state)
 
     def _type_prompt(self) -> None:
         if not self._cdp_ready or not self._awaiting_submit:
