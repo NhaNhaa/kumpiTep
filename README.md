@@ -37,7 +37,7 @@ python main.py
 | **Lives (`2/2`)** *(top-left)*         | Outside left-click hides the box for free. Clicking the dot toggles the same answer up to 2 times (`2/2 → 1/2 → 0/2`); the next dot click clears it and starts a new snip.                                                     |
 | **Star (`☆` / `★`)** *(above dot)* | Shown while the answer box is open. Turn ON (`★`, shows `∞`) to keep the same answer across unlimited close/re-open cycles without spending lives.                                                                           |
 | **Copy / Type (`⧉`)** *(below dot)*   | Shown while the answer box is open. Left-click to arm the `Answer:` text (without touching your clipboard), then left-click any input box to type it out letter by letter (`Esc` or clicking the icon/dot cancels mid-typing). |
-| **`H` (Hide)** *(bottom of stack)*        | Faint `H` shown below the dot (moves below `Done` / Copy). Left-click to hide the dot and all overlays completely. Press **`Z` 3 times** quickly (standalone `z` only — `Ctrl+Z`, `Shift+Z`, and held repeats are ignored) to bring the dot back at its last spot. |
+| **`H` (Hide) / `H` ×3** *(bottom of stack)* | Faint `H` shown below the dot (moves below `Done` / Copy). Left-click `H` **or press `H` 3 times** quickly to hide the dot and all overlays completely. Press **`Z` 3 times** quickly (standalone keys only — `Ctrl`/`Shift`/`Alt` combos and held repeats are ignored) to bring the dot back at its last spot. |
 | **System Tray Icon**                       | Right-click the tray icon to **Show / Locate Dot**, re-open **Google Login / Verify...**, or **Quit** cleanly.                                                                                                   |
 
 ## Optional: Gemini API Mode
@@ -101,5 +101,5 @@ Run `python main.py`, sign in to your Google account in the Chrome window that o
 - **Left-click only** — right-clicking does nothing on the circle, icons, or snip screen (do a quick tiny left-click without dragging to cancel a snip).
 - **Outside clicks close the box automatically** — turn on **Star** (`∞`) to keep the same answer saved every time you close and reopen it.
 - **No copying or selecting inside the answer box** — clicks pass straight through to the app behind it (just hover and scroll to read long answers, or use the **Copy / Type** icon below the dot to type the `Answer:` text into any field).
-- **Hide & bring back the dot** — click the faint **H** below the circle to hide everything, and tap **Z** three times quickly to bring it back.
+- **Hide & bring back the dot** — click the faint **H** below the circle (or tap **H** three times quickly) to hide everything, and tap **Z** three times quickly to bring it back.
 - **Visible in screenshots & video calls by default** — set `HIDE_FROM_CAPTURE = True` in `src/config.py` if you want the dot, icons, and answer box hidden from screenshots and screen sharing.

@@ -37,7 +37,9 @@ WM_MBUTTONDOWN = 0x0207
 WM_MOUSEWHEEL = 0x020A
 VK_RETURN = 0x0D
 VK_ESCAPE = 0x1B
+VK_H = 0x48
 VK_Z = 0x5A
+LLKHF_INJECTED = 0x10
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
@@ -301,94 +303,133 @@ class ScopedEscapeHook:
         cls._callbacks.clear()
 
 
-class ScopedTripleZHook:
+class TripleTapKeyHook:
     """
-    Installs WH_KEYBOARD_LL ONLY while the floating dot is hidden.
-    Fires callbacks on REVEAL_TAP_COUNT (3) clean standalone 'Z' taps within REVEAL_TAP_WINDOW_MS.
-    Modifier combos (Ctrl+Z, Shift+Z, Alt+Z), held Z repeats, and any intervening keys reset the sequence.
+    Installs a low-level WH_KEYBOARD_LL hook whenever one or more target keys
+    (e.g. VK_H to hide, VK_Z to restore) have callbacks registered.
+    Fires callbacks on REVEAL_TAP_COUNT (3) clean standalone taps within REVEAL_TAP_WINDOW_MS.
+    Modifier combos (Ctrl/Shift/Alt), held key repeats, injected keys, and intervening keys reset the sequence.
     """
     _hook = None
-    _callbacks = []
+    _callbacks: Dict[int, list[Callable[[], None]]] = {}
     _proc = None
     _atexit_bound = False
-    _z_down: bool = False
-    _z_dirty: bool = False
+    _active_vk: Optional[int] = None
+    _key_dirty: bool = False
     _held_other_vks: set[int] = set()
+    _tap_vk: Optional[int] = None
     _tap_count: int = 0
     _last_tap_ts: float = 0.0
 
     @classmethod
     def _reset_state(cls):
-        cls._z_down = False
-        cls._z_dirty = False
+        cls._active_vk = None
+        cls._key_dirty = False
         cls._held_other_vks.clear()
+        cls._tap_vk = None
         cls._tap_count = 0
         cls._last_tap_ts = 0.0
 
     @classmethod
-    def register_callback(cls, cb: Callable[[], None]):
-        if cb not in cls._callbacks:
-            cls._callbacks.append(cb)
+    def register_callback(cls, vk: int, cb: Callable[[], None]):
+        cbs = cls._callbacks.setdefault(vk, [])
+        if cb not in cbs:
+            cbs.append(cb)
         cls._ensure_hook()
 
     @classmethod
-    def unregister_callback(cls, cb: Callable[[], None]):
-        if cb in cls._callbacks:
-            cls._callbacks.remove(cb)
+    def unregister_callback(cls, vk: int, cb: Callable[[], None]):
+        cbs = cls._callbacks.get(vk)
+        if cbs and cb in cbs:
+            cbs.remove(cb)
+            if not cbs:
+                cls._callbacks.pop(vk, None)
         if not cls._callbacks:
             cls._remove_hook()
 
     @classmethod
-    def handle_key_event(cls, msg: int, vk: int, now: Optional[float] = None) -> bool:
-        """Process one low-level key event. Returns True when 3 clean standalone 'Z' taps complete."""
-        if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
-            if vk == VK_Z:
-                if not cls._z_down:
-                    cls._z_down = True
-                    cls._z_dirty = bool(cls._held_other_vks)
-                return False
-            cls._held_other_vks.add(vk)
-            cls._z_dirty = True
-            cls._tap_count = 0
-            cls._last_tap_ts = 0.0
-            return False
+    def handle_key_event(
+        cls,
+        msg: int,
+        vk: int,
+        now: Optional[float] = None,
+        is_injected: bool = False,
+    ) -> Optional[int]:
+        """Process one low-level key event. Returns the matched vk on 3 clean standalone taps, else None."""
+        if is_injected:
+            return None
 
-        if msg in (WM_KEYUP, WM_SYSKEYUP):
-            if vk != VK_Z:
-                cls._held_other_vks.discard(vk)
-                return False
-            if not cls._z_down:
-                return False
-            cls._z_down = False
-            was_clean = (not cls._z_dirty) and (not cls._held_other_vks)
-            cls._z_dirty = False
-            if not was_clean:
+        watched = set(cls._callbacks.keys()) if cls._callbacks else {VK_H, VK_Z}
+
+        if msg in (WM_KEYDOWN, WM_SYSKEYDOWN):
+            if vk in watched:
+                if cls._active_vk == vk:
+                    return None
+                if cls._active_vk is None and not cls._held_other_vks:
+                    cls._active_vk = vk
+                    cls._key_dirty = False
+                    if cls._tap_vk != vk:
+                        cls._tap_vk = vk
+                        cls._tap_count = 0
+                        cls._last_tap_ts = 0.0
+                    return None
+                cls._held_other_vks.add(vk)
+                cls._key_dirty = True
+                cls._tap_vk = None
                 cls._tap_count = 0
                 cls._last_tap_ts = 0.0
-                return False
+                return None
+
+            cls._held_other_vks.add(vk)
+            cls._key_dirty = True
+            cls._tap_vk = None
+            cls._tap_count = 0
+            cls._last_tap_ts = 0.0
+            return None
+
+        if msg in (WM_KEYUP, WM_SYSKEYUP):
+            if vk != cls._active_vk:
+                cls._held_other_vks.discard(vk)
+                return None
+            cls._active_vk = None
+            was_clean = (not cls._key_dirty) and (not cls._held_other_vks)
+            cls._key_dirty = False
+            if not was_clean:
+                cls._tap_vk = None
+                cls._tap_count = 0
+                cls._last_tap_ts = 0.0
+                return None
             ts = time.monotonic() if now is None else now
             window_s = REVEAL_TAP_WINDOW_MS / 1000.0
-            if cls._tap_count > 0 and 0.0 <= (ts - cls._last_tap_ts) <= window_s:
+            if cls._tap_vk == vk and cls._tap_count > 0 and 0.0 <= (ts - cls._last_tap_ts) <= window_s:
                 cls._tap_count += 1
             else:
+                cls._tap_vk = vk
                 cls._tap_count = 1
             cls._last_tap_ts = ts
             if cls._tap_count >= REVEAL_TAP_COUNT:
+                cls._tap_vk = None
                 cls._tap_count = 0
                 cls._last_tap_ts = 0.0
-                return True
-            return False
+                return vk
+            return None
 
-        return False
+        return None
 
     @classmethod
-    def dispatch_key_event(cls, msg: int, vk: int, now: Optional[float] = None) -> bool:
-        """Process a key event and immediately invoke registered callbacks if triple-Z matched."""
-        if cls.handle_key_event(msg, vk, now=now):
-            for cb in list(cls._callbacks):
+    def dispatch_key_event(
+        cls,
+        msg: int,
+        vk: int,
+        now: Optional[float] = None,
+        is_injected: bool = False,
+    ) -> Optional[int]:
+        """Process a key event and immediately invoke registered callbacks for the matched vk."""
+        matched_vk = cls.handle_key_event(msg, vk, now=now, is_injected=is_injected)
+        if matched_vk is not None:
+            for cb in list(cls._callbacks.get(matched_vk, [])):
                 cb()
-            return True
-        return False
+        return matched_vk
 
     @classmethod
     def _ensure_hook(cls):
@@ -405,8 +446,13 @@ class ScopedTripleZHook:
             def hook_callback(nCode, wParam, lParam):
                 if nCode == 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP):
                     kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                    if cls.handle_key_event(int(wParam), int(kb.vkCode)):
-                        for cb in list(cls._callbacks):
+                    matched_vk = cls.handle_key_event(
+                        int(wParam),
+                        int(kb.vkCode),
+                        is_injected=bool(kb.flags & LLKHF_INJECTED),
+                    )
+                    if matched_vk is not None:
+                        for cb in list(cls._callbacks.get(matched_vk, [])):
                             QTimer.singleShot(0, cb)
                 return user32.CallNextHookEx(cls._hook, nCode, wParam, lParam)
 

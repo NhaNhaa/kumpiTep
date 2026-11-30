@@ -23,12 +23,13 @@ except (PermissionError, OSError):
 GOOGLE_AI_MODE_HOME = "https://www.google.com/search?udm=50&hl=en"
 DEFAULT_IMAGE_PROMPT = (
     "No bold or # headings outside fenced code blocks. "
-    "First write 'Explanation:' with brief bullets or complete indented code. "
-    "Last write 'Answer:' with ONLY the exact text to fill in (no intro, outro, labels, extra sentences, or follow-up offers): "
+    "First write 'Answer:' with ONLY the exact text to fill in (no intro, outro, labels, or extra sentences): "
     "just the choice letter, exact fill text for each [n] blank (omit outside @ or **), "
     "or for code/written Q&A only one fenced code block with the straight ready-to-type answer "
     "(for written answers: short, complete, meaningful, and in a natural human tone; use Markdown/$math$ only if needed) "
-    "and nothing outside it. End immediately after the answer."
+    "and nothing else in the Answer section. "
+    "Last write 'Explanation:' with brief bullets or complete indented code, with no follow-up offers. "
+    "End immediately after the explanation."
 )
 DEFAULT_CARD_W = 340
 DEFAULT_CARD_H = 260
@@ -47,6 +48,6 @@ PASTE_ARM_TIMEOUT_MS = 15000 # auto-disarm left-click paste mode if unused
 PASTE_DELAY_MS = 60          # wait after left-click release before typing first character
 TYPE_CHAR_INTERVAL_MS = 20   # delay between typed characters (~50 chars/sec)
 HIDE_FROM_CAPTURE = False    # hide overlay windows from screenshots & video calls (WDA_EXCLUDEFROMCAPTURE)
-REVEAL_TAP_COUNT = 3         # clean standalone 'z' taps required to restore a hidden dot
-REVEAL_TAP_WINDOW_MS = 500   # max gap between consecutive 'z' taps
+REVEAL_TAP_COUNT = 3         # clean standalone 'h' / 'z' taps required to hide / restore the dot
+REVEAL_TAP_WINDOW_MS = 500   # max gap between consecutive 'h' / 'z' taps
 

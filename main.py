@@ -32,8 +32,8 @@ from src.ai_backend import create_backend, AIBackend, extract_answer_only
 from src.floating_ui import (
     FloatingBubble, PopupPanel, StarToggleButton,
     CopyPasteButton, DoneSnipButton, HideDotButton,
-    ScopedOutsideClickHook, ScopedEscapeHook, ScopedTripleZHook,
-    normalize_text_for_typing, send_char,
+    ScopedOutsideClickHook, ScopedEscapeHook, TripleTapKeyHook,
+    VK_H, VK_Z, normalize_text_for_typing, send_char,
 )
 from src.snip_overlay import SnipOverlay
 
@@ -285,12 +285,13 @@ class QuickReadApp:
         self.done_btn.hide()
         self.hide_btn.hide()
         self.bubble.hide()
-        ScopedTripleZHook.register_callback(self.show_dot)
+        TripleTapKeyHook.unregister_callback(VK_H, self.hide_dot)
+        TripleTapKeyHook.register_callback(VK_Z, self.show_dot)
 
     def show_dot(self):
         if not self._dot_hidden:
             return
-        ScopedTripleZHook.unregister_callback(self.show_dot)
+        TripleTapKeyHook.unregister_callback(VK_Z, self.show_dot)
         self._dot_hidden = False
         self.bubble.show()
         self.bubble.raise_()
@@ -301,6 +302,7 @@ class QuickReadApp:
         self._reposition_bubble_accessories()
         self.hide_btn.show()
         self.hide_btn.raise_()
+        TripleTapKeyHook.register_callback(VK_H, self.hide_dot)
 
     def _position_card_near_bubble(self):
         screen = self.bubble.screen() or QApplication.primaryScreen()
@@ -465,13 +467,15 @@ class QuickReadApp:
         self.bubble.show()
         self._reposition_bubble_accessories()
         self.hide_btn.show()
+        TripleTapKeyHook.register_callback(VK_H, self.hide_dot)
 
     def cleanup(self):
         if self._cleaned_up:
             return
         self._cleaned_up = True
         self._cancel_armed_paste()
-        ScopedTripleZHook.unregister_callback(self.show_dot)
+        TripleTapKeyHook.unregister_callback(VK_H, self.hide_dot)
+        TripleTapKeyHook.unregister_callback(VK_Z, self.show_dot)
         if self._active_snip is not None:
             self._active_snip.hide()
             self._active_snip.deleteLater()
